@@ -1,0 +1,10 @@
+node_modules/
+data/
+web/dist/
+.env
+*.log
+.DS_Store
+# Local working notes; never committed
+.scratch/
+dist/
+THIRD-PARTY-NOTICES.md

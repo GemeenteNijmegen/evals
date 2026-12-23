@@ -1,0 +1,6 @@
+title: Acme support assistant
+description: Customer support for Acme Kitchen.
+category: customer-support
+current: v1
+versions:
+  - id: v1

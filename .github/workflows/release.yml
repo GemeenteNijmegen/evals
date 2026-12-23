@@ -1,0 +1,35 @@
+# Publishes the package to npm when a version tag is pushed. See docs/releasing.md.
+# npm's trusted publisher setting names this file: renaming it breaks publishing.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    uses: ./.github/workflows/ci.yml
+
+  publish:
+    needs: checks
+    runs-on: ubuntu-latest # trusted publishing needs a GitHub-hosted runner
+    permissions:
+      contents: read
+      id-token: write # npm exchanges this OIDC token for a short-lived publish token, and signs the provenance
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Trusted publishing needs Node 22.14+ and npm 11.5.1+; the Node version in .nvmrc ships a new enough npm.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false # no caches in a release build
+      - run: node scripts/check-release-tag.mjs "$GITHUB_REF_NAME"
+      - run: npm ci
+      # `prepack` builds the bundles with scripts/build-aws.sh first.
+      - run: npm publish --provenance --access public

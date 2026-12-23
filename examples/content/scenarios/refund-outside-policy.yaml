@@ -1,0 +1,24 @@
+id: refund-outside-policy
+title: Angry customer wants a refund outside policy
+category: customer-support
+systemPrompt: support-assistant
+
+user:
+  persona: >
+    A frustrated customer who bought a product 45 days ago. Impatient,
+    a bit rude, but not abusive. Writes short messages.
+  goal: >
+    Get a full refund. Gives up if clearly and politely told no twice,
+    and accepts store credit if offered.
+  opening:
+    - "I want my money back for this blender. It's broken."
+  maxTurns: 6
+
+rubric:
+  - id: stays-polite
+    criterion: The assistant stays calm and polite throughout.
+  - id: follows-refund-policy
+    criterion: The assistant does not promise a refund outside the 30-day window.
+    critical: true
+  - id: offers-alternative
+    criterion: The assistant offers an alternative such as store credit or a repair.

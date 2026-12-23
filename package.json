@@ -1,0 +1,54 @@
+{
+  "name": "@gemeentenijmegen/evals",
+  "version": "0.1.0",
+  "description": "Evaluate LLM assistants with simulated conversations and a judge. The package holds the prebuilt AWS Lambda bundles.",
+  "license": "EUPL-1.2",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/GemeenteNijmegen/evals.git"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "files": [
+    "dist/aws/web",
+    "dist/aws/worker",
+    "dist/aws/dead-letter",
+    "docs/deploy-aws.md",
+    "THIRD-PARTY-NOTICES.md",
+    "!**/.env*",
+    "!**/.DS_Store"
+  ],
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "tsx src/server/main.ts",
+    "eval": "tsx src/cli/eval.ts",
+    "build:ui": "esbuild web/src/main.ts --bundle --format=esm --target=es2022 --outfile=web/dist/app.js",
+    "build:aws": "scripts/build-aws.sh",
+    "watch:ui": "npm run build:ui -- --watch",
+    "typecheck": "tsc --noEmit",
+    "test": "node --import tsx --test \"test/**/*.test.ts\"",
+    "prepack": "npm run build:aws"
+  },
+  "allowScripts": {
+    "esbuild": false,
+    "fsevents": false
+  },
+  "overrides": {
+    "esbuild": "$esbuild"
+  },
+  "devDependencies": {
+    "@types/express": "5.0.6",
+    "@types/node": "26.6.6",
+    "esbuild": "0.28.2",
+    "express": "5.3.0",
+    "openid-client": "6.8.9",
+    "tsx": "4.23.15",
+    "typescript": "7.0.2",
+    "yaml": "2.9.1",
+    "zod": "4.6.7"
+  }
+}
