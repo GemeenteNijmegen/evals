@@ -7,45 +7,31 @@ interface CommonOptions {
   region?: string;
   credentials?: CredentialsProvider;
   fetch?: typeof fetch;
-  /** Called when a message could not be sent (default: logged), in addition to `flush` rejecting. */
-  onSendError?: (job: unknown, error: unknown) => void;
 }
 
-/** Everything the app (web process) does with the SQS queue: send a message per job. `handle` is not used. */
+/** The WorkQueue of the web process, whose `enqueue` always returns a promise. `handle` is not used. */
 export interface SqsSender<J> extends WorkQueue<J> {
-  /** Resolves once every message sent so far has been accepted; rejects with the first send error since the last flush. */
-  flush(): Promise<void>;
+  enqueue(...jobs: J[]): Promise<void>;
 }
+
+/** Messages per SendMessageBatch, the SQS maximum. */
+const BATCH_SIZE = 10;
 
 /**
- * The WorkQueue the web process uses with SQS: `enqueue` sends a message. Delivery, retries with backoff and dead-lettering
- * belong to SQS and the worker Lambda (event source mapping, maxReceiveCount, redrive), so `handle` is rejected here.
+ * The WorkQueue the web process uses with SQS: `enqueue` sends the jobs in batches, one batch at a time, and stops at the
+ * first that fails. Delivery, retries with backoff and dead-lettering belong to SQS and the worker Lambda (event source
+ * mapping, maxReceiveCount, redrive), so `handle` is rejected here.
  */
 export function createSqsSender<J>(opts: CommonOptions): SqsSender<J> {
   const client = new SqsClient(opts);
-  const sending = new Set<Promise<void>>();
-  let failures: unknown[] = [];
   return {
-    enqueue(job) {
-      const p: Promise<void> = client
-        .send(JSON.stringify(job))
-        .catch((error) => {
-          failures.push(error);
-          (opts.onSendError ?? ((j, e) => console.error("SQS send failed", j, e)))(job, error);
-        })
-        .finally(() => sending.delete(p));
-      sending.add(p);
+    async enqueue(...jobs) {
+      for (let i = 0; i < jobs.length; i += BATCH_SIZE) {
+        await client.sendBatch(jobs.slice(i, i + BATCH_SIZE).map((job) => JSON.stringify(job)));
+      }
     },
     handle() {
       throw new Error("With the SQS queue, jobs are handled by the worker function, not in this process.");
-    },
-    async flush() {
-      await Promise.all([...sending]);
-      if (failures.length) {
-        const [first] = failures;
-        failures = [];
-        throw first;
-      }
     },
   };
 }
@@ -80,6 +66,7 @@ export function createSqsPollingQueue<J>(
   const sender = createSqsSender<J>(opts);
   const retryDelay = opts.retryDelaySeconds ?? ((n) => 5 * 2 ** (n - 1));
   const inFlight = new Set<Promise<void>>();
+  const sending = new Set<Promise<void>>();
   const abort = new AbortController();
   let handler: ((job: J) => Promise<void>) | undefined;
   let loop: Promise<void> | undefined;
@@ -135,14 +122,18 @@ export function createSqsPollingQueue<J>(
   }
 
   return {
-    enqueue: (job) => sender.enqueue(job),
+    enqueue(...jobs) {
+      const sent = sender.enqueue(...jobs).finally(() => sending.delete(sent));
+      sending.add(sent);
+      return sent;
+    },
     handle(h) {
       handler = h;
       loop ??= run();
     },
     async idle() {
       for (;;) {
-        await sender.flush();
+        await Promise.all([...sending]);
         while (inFlight.size) await Promise.all([...inFlight]);
         const depth = await client.depth();
         if (depth === 0 && inFlight.size === 0) return;

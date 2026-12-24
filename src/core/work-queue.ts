@@ -3,13 +3,12 @@
  * to `MAX_ATTEMPTS` deliveries, after which the job is dead-lettered. Handlers must be idempotent.
  */
 export interface WorkQueue<J> {
-  enqueue(job: J): void;
   /**
-   * Resolves once every job enqueued so far has been accepted by the queue. Backends that hand jobs over over the network
-   * (SQS) implement it so a caller that must do no work after its response (a Lambda Web Function) can wait; in-process
-   * queues accept jobs synchronously and omit it.
+   * Hands jobs to the queue. A backend that sends them over the network (SQS) returns a promise that resolves once all of
+   * these jobs were accepted and rejects when one was not, so a caller that must do no work after its response (a Lambda
+   * Web Function) can wait. The in-process queue accepts jobs at once and returns nothing.
    */
-  flush?(): Promise<void>;
+  enqueue(...jobs: J[]): void | Promise<void>;
   /** Sets the handler every job is delivered to. */
   handle(handler: (job: J) => Promise<void>): void;
 }
@@ -71,8 +70,8 @@ export function createInProcessQueue<J>(opts: {
   }
 
   return {
-    enqueue(job) {
-      waiting.push({ job, attempt: 1 });
+    enqueue(...jobs) {
+      for (const job of jobs) waiting.push({ job, attempt: 1 });
       pump();
     },
     handle(h) {

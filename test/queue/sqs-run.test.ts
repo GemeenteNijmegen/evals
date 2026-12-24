@@ -84,7 +84,7 @@ describe("a run played through SQS", () => {
       await stop();
     }
     assert.deepEqual(sqs.pending(), []);
-    assert.ok(sqs.actions.filter((a) => a === "SendMessage").length === 4, "one message per conversation");
+    assert.equal(sqs.actions.filter((a) => a === "SendMessageBatch").length, 1, "all conversations in one batch");
   });
 
   it("only enqueues in the web process: nothing is played without a worker", async () => {
@@ -118,11 +118,11 @@ describe("a run played through SQS", () => {
   it("does not resume at startup: the queue is durable, so a restart would only double the messages", async () => {
     const app = await boot(`sqs://${sqs.queueUrl}`);
     await app.api("POST", "/api/runs", { label: "r", model: "test-model", params: {}, samplesPerScenario: 1 });
-    const sent = sqs.actions.filter((a) => a === "SendMessage").length;
+    const sent = sqs.actions.filter((a) => a === "SendMessageBatch").length;
     const again = await app.restart();
     t = again;
     assert.equal((await again.api("GET", "/api/runs")).status, 200); // the engine has finished starting
-    assert.equal(sqs.actions.filter((a) => a === "SendMessage").length, sent);
+    assert.equal(sqs.actions.filter((a) => a === "SendMessageBatch").length, sent);
     const client = new SqsClient({ queueUrl: sqs.queueUrl, region: "eu-west-1", credentials: async () => ({ accessKeyId: "a", secretAccessKey: "b" }) });
     for (const m of await client.receive({ max: 10, waitSeconds: 0 })) await client.delete(m.receiptHandle);
   });

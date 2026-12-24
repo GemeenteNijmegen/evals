@@ -8,6 +8,10 @@ test("simulator and judge params default to {} (current Claude models reject non
   assert.deepEqual(config.judge.params, {});
 });
 
+test("simulator and judge params outside the allowed list stop the app from starting", () => {
+  assert.throws(() => loadConfig({ JUDGE_PARAMS: '{"api_base":"http://x"}' }), /JUDGE_PARAMS: unknown model parameter api_base/);
+});
+
 test("simulator and judge params are read from the environment as given", () => {
   const config = loadConfig({ SIMULATOR_PARAMS: '{"temperature": 0}', JUDGE_PARAMS: '{"reasoning_effort": "low"}' });
   assert.deepEqual(config.simulator.params, { temperature: 0 });

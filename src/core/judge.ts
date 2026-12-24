@@ -87,6 +87,9 @@ function parse(content: string, ids: string[]): { ok: true; value: Judgement[] }
 }
 
 function stripFence(s: string): string {
-  const m = s.trim().match(/^```(?:json)?\s*([\s\S]*?)\s*```$/);
-  return m ? m[1]! : s.trim();
+  // Not a regular expression: on a long run of spaces the obvious one takes minutes.
+  const t = s.trim();
+  if (t.length < 6 || !t.startsWith("```") || !t.endsWith("```")) return t;
+  const inner = t.slice(3, -3);
+  return (inner.startsWith("json") ? inner.slice(4) : inner).trim();
 }

@@ -26,17 +26,33 @@ workQueueContract("sqs polling consumer (fake SQS)", ({ concurrency }) => {
 });
 
 describe("the SQS sender", () => {
-  it("flush rejects when a message could not be sent, then is clean again", async () => {
-    const sender = createSqsSender<string>({ queueUrl: sqs.queueUrl, region: "eu-west-1", credentials, onSendError: () => {} });
+  const sender = () => createSqsSender<string>({ queueUrl: sqs.queueUrl, region: "eu-west-1", credentials });
+
+  it("sends in batches of 10, one after another", async () => {
+    const jobs = Array.from({ length: 25 }, (_, i) => `job-${i}`);
+    const [calls, waiting] = [sqs.actions.length, sqs.pending().length];
+    await sender().enqueue(...jobs);
+    assert.deepEqual(sqs.actions.slice(calls), Array(3).fill("SendMessageBatch"));
+    assert.deepEqual(sqs.pending().slice(waiting).map((b) => JSON.parse(b)), jobs);
+  });
+
+  it("rejects when the queue is unavailable or refuses one message, and only for the caller whose message it was", async () => {
+    const shared = sender();
+    sqs.rejectBody = (body) => body.includes("bad");
+    try {
+      const mine = shared.enqueue("bad", "good");
+      const yours = shared.enqueue("fine");
+      await assert.rejects(mine, /failed for 1 of 2 messages: InternalError/);
+      await yours;
+    } finally {
+      sqs.rejectBody = undefined;
+    }
     sqs.failSends = true;
     try {
-      sender.enqueue("a");
-      sender.enqueue("b");
-      await assert.rejects(sender.flush(), /SQS SendMessage failed/);
+      await assert.rejects(shared.enqueue("a"), /SQS SendMessageBatch failed/);
     } finally {
       sqs.failSends = false;
     }
-    sender.enqueue("c");
-    await sender.flush();
+    await shared.enqueue("c");
   });
 });

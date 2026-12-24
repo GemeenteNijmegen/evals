@@ -1,3 +1,4 @@
+import { MAX_ID_LENGTH, MAX_NOTE_LENGTH, scenarioLimitErrors, tooLong } from "./limits.ts";
 import { parse, stringify } from "yaml";
 import { keys } from "../blob/keys.ts";
 import type { BlobStore } from "../blob/store.ts";
@@ -97,6 +98,8 @@ export function createScenarioStore(blobs: BlobStore) {
 
   /** Validates against the shared schema plus the system prompt reference. */
   async function validate(input: unknown): Promise<{ ok: true; value: Scenario } | { ok: false; errors: FieldErrors }> {
+    const over = scenarioLimitErrors(input);
+    if (Object.keys(over).length) return { ok: false, errors: over };
     const parsed = scenarioSchema.safeParse(input);
     if (!parsed.success) return { ok: false, errors: fieldErrorsFromZod(parsed.error.issues, input) };
     if ((await prompts.getFamily(parsed.data.systemPrompt)) === undefined) {
@@ -130,6 +133,8 @@ export function createScenarioStore(blobs: BlobStore) {
     async create(input: unknown, by: string): Promise<SaveResult<Scenario>> {
       const v = await validate(input);
       if (!v.ok) return { ok: false, reason: "invalid", errors: v.errors };
+      // Only here: the id of an existing scenario can't be changed.
+      if (v.value.id.length > MAX_ID_LENGTH) return { ok: false, reason: "invalid", errors: { id: tooLong(MAX_ID_LENGTH) } };
       const { byId, invalid } = await load();
       const taken = byId.has(v.value.id) || invalid.some((f) => f.file.replace(/\.ya?ml$/, "") === v.value.id);
       if (taken) return { ok: false, reason: "exists" };
@@ -302,6 +307,7 @@ export function createPromptStore(blobs: BlobStore) {
       const errors = validContent(content);
       const parsed = promptIdSchema.safeParse(id);
       if (!parsed.success) errors.id = idError(parsed.error.issues, id);
+      else if (parsed.data.length > MAX_ID_LENGTH) errors.id = tooLong(MAX_ID_LENGTH);
       const d = parsed.success ? checkDetails({ title: details.title?.trim() || parsed.data, description: details.description, category: details.category || "uncategorised" }) : undefined;
       if (d && !d.ok) Object.assign(errors, d.errors);
       if (Object.keys(errors).length || !d?.ok) return { ok: false, reason: "invalid", errors };
@@ -371,12 +377,14 @@ export function createPromptStore(blobs: BlobStore) {
       if (wanted === undefined) id = (await this.nextVersionId(family))!;
       else {
         const parsed = promptIdSchema.safeParse(wanted);
-        if (parsed.success) id = parsed.data;
-        else errors.id = idError(parsed.error.issues, wanted);
+        if (!parsed.success) errors.id = idError(parsed.error.issues, wanted);
+        else if (parsed.data.length > MAX_ID_LENGTH) errors.id = tooLong(MAX_ID_LENGTH);
+        else id = parsed.data;
       }
       const from = input.from === undefined || input.from === null || input.from === "" ? f.current : String(input.from);
       if (!f.versions.some((v) => v.id === from)) errors.from = fieldError("unknown_version", `version "${from}" does not exist`, { version: from, family });
       const notes = typeof input.notes === "string" ? input.notes.trim() : "";
+      if (notes.length > MAX_NOTE_LENGTH) errors.notes = tooLong(MAX_NOTE_LENGTH);
       if (Object.keys(errors).length) return { ok: false, reason: "invalid", errors };
       if (f.versions.some((v) => v.id === id)) return { ok: false, reason: "exists" };
       const content = (await blobs.get(keys.promptVersion(family, from)))?.body ?? "";
@@ -401,6 +409,7 @@ export interface FamilyDetails {
 function checkDetails(d: FamilyDetails): { ok: true; value: FamilyDetails } | { ok: false; errors: FieldErrors } {
   const r = promptManifestSchema.safeParse({ ...d, description: d.description ?? undefined, current: "v1" });
   if (!r.success) return { ok: false, errors: fieldErrorsFromZod(r.error.issues, { ...d, current: "v1" }) };
+  if ((r.data.description?.length ?? 0) > MAX_NOTE_LENGTH) return { ok: false, errors: { description: tooLong(MAX_NOTE_LENGTH) } };
   return { ok: true, value: { title: r.data.title, ...(r.data.description ? { description: r.data.description } : {}), category: r.data.category } };
 }
 
@@ -412,7 +421,7 @@ export function manifestYaml(f: Pick<PromptFamily, "title" | "description" | "ca
     category: f.category,
     current: f.current,
     ...(f.versions.length ? { versions: f.versions.map((v) => ({ id: v.id, ...(v.notes ? { notes: v.notes } : {}) })) } : {}),
-  });
+  }, { blockQuote: "literal" }); // folding, the default, is very slow for some texts with many blank lines
 }
 
 export type PromptStore = ReturnType<typeof createPromptStore>;

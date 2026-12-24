@@ -1,3 +1,4 @@
+import { unknownParams, unknownParamsMessage } from "./model-params.ts";
 import path from "node:path";
 import { fieldError, type FieldErrors } from "./errors.ts";
 
@@ -117,11 +118,14 @@ function int(v: string | undefined, fallback: number, name: string): number {
 
 function json(v: string | undefined, name: string): Record<string, unknown> {
   if (!v) return {}; // send nothing extra by default: current Claude models reject non-default sampling params
+  let parsed: unknown;
   try {
-    const parsed = JSON.parse(v);
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
+    parsed = JSON.parse(v);
   } catch {}
-  throw new Error(`${name} must be a JSON object, got "${v}"`);
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error(`${name} must be a JSON object, got "${v}"`);
+  const unknown = unknownParams(parsed);
+  if (unknown.length) throw new Error(`${name}: ${unknownParamsMessage(unknown)}`);
+  return parsed as Record<string, unknown>;
 }
 
 /** A required setting is missing; the message names the environment variable to set. */

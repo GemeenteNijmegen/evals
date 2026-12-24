@@ -13,12 +13,7 @@ import type { WorkQueue } from "./work-queue.ts";
  * again, once per extra instance. Returns the number of jobs enqueued.
  */
 export async function resumeRuns(store: BlobStore, queue: Pick<WorkQueue<ConversationJob>, "enqueue">, cache?: DocCache): Promise<number> {
-  let n = 0;
-  for (const { missing } of await createRunStore({ store, cache }).unfinished()) {
-    for (const ref of missing) {
-      queue.enqueue({ runId: ref.runId, scenarioId: ref.scenarioId, sampleIndex: ref.sampleIndex });
-      n++;
-    }
-  }
-  return n;
+  const missing = (await createRunStore({ store, cache }).unfinished()).flatMap((run) => run.missing);
+  await queue.enqueue(...missing.map(({ runId, scenarioId, sampleIndex }) => ({ runId, scenarioId, sampleIndex })));
+  return missing.length;
 }

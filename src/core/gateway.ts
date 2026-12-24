@@ -1,3 +1,5 @@
+import { unknownParams, unknownParamsMessage } from "./model-params.ts";
+
 /**
  * Gateway client: the single place that talks to the LiteLLM (OpenAI chat-completions) gateway.
  * Non-streaming, `fetch` only. Retries with backoff live inside `complete`.
@@ -25,7 +27,7 @@ export interface Completion {
 export interface CompleteRequest {
   model: string;
   messages: ChatMessage[];
-  /** Extra request-body params, passed through as-is (temperature, max_tokens, reasoning_effort, ...). */
+  /** Extra request-body params; only those in model-params.ts, anything else is an error. */
   params?: Record<string, unknown>;
 }
 
@@ -122,6 +124,9 @@ export function createGatewayClient(opts: GatewayClientOptions): GatewayClient {
 
   return {
     async complete({ model, messages, params = {} }) {
+      // Checked here too, and not only in requests: params also come from stored runs.
+      const unknown = unknownParams(params);
+      if (unknown.length) throw new GatewayError(unknownParamsMessage(unknown));
       const payload = JSON.stringify({ ...params, model, messages, stream: false });
       let result: { res: Response; text: string } | undefined;
       for (let n = 1; ; n++) {

@@ -1,5 +1,8 @@
 import express from "express";
 import type { BlobStore } from "../blob/store.ts";
+import { RegexTimeoutError } from "../core/bounded-regex.ts";
+import { unknownParams, unknownParamsError } from "../core/model-params.ts";
+import { MAX_PATTERN_LENGTH } from "../core/schema.ts";
 import { chooseRoleModels, ConfigError, isLoopbackHost, requireGateway, type AppConfig } from "../core/config.ts";
 import { createGatewayClient, GatewayError, listModels } from "../core/gateway.ts";
 import { JudgeOutputError } from "../core/judge.ts";
@@ -239,6 +242,8 @@ export function createApp(config: AppConfig, opts: { chooseLeft?: ChooseLeft; st
     if (!params || typeof params !== "object" || Array.isArray(params)) {
       return invalid(res, { params: fieldError("invalid_type", "must be a JSON object", { expected: "object" }) });
     }
+    const unknown = unknownParams(params);
+    if (unknown.length) return invalid(res, { params: unknownParamsError(unknown) });
     const v = await store.validate(scenario);
     if (!v.ok) return invalid(res, v.errors);
     const family = await prompts.getFamily(v.value.systemPrompt);
@@ -261,6 +266,11 @@ export function createApp(config: AppConfig, opts: { chooseLeft?: ChooseLeft; st
       res.json(result);
     } catch (e) {
       if (e instanceof ConfigError) return fail(res, 503, "config_error", e.message, { detail: e.message });
+      if (e instanceof RegexTimeoutError) {
+        const i = v.value.rubric.findIndex((c) => c.check && "pattern" in c.check && c.check.pattern === e.pattern);
+        if (i < 0) throw e;
+        return invalid(res, { [`rubric.${i}.check.pattern`]: fieldError("pattern_too_complex", e.message, { max: MAX_PATTERN_LENGTH }) });
+      }
       if (e instanceof GatewayError || e instanceof JudgeOutputError) return fail(res, 502, "gateway_error", e.message, { detail: e.message });
       throw e;
     }
@@ -414,7 +424,7 @@ export function createApp(config: AppConfig, opts: { chooseLeft?: ChooseLeft; st
     fail(res, 409, "run_has_no_failures", "run has no errored conversations");
   });
 
-  // Cancel: no new conversations start; those in flight finish and are stored.
+  // Cancel: no new conversations start; those in flight stop before their next turn.
   app.post("/api/runs/:id/cancel", async (req, res) => {
     const r = await engine.cancel(req.params.id, req.user.id);
     if (r.ok) return res.json({ cancelled: true });

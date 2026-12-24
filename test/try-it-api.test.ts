@@ -224,7 +224,7 @@ describe("POST /api/try", () => {
     assert.equal(res.body.totals.underTest.cost, null);
   });
 
-  it("passes model params as-is and sends simulator and judge params from config", async () => {
+  it("passes model params and sends simulator and judge params from config", async () => {
     await boot({
       simulator: { model: "sim-model", params: { temperature: 0.2, max_tokens: 77 } },
       judge: { model: "judge-model", params: { temperature: 0, reasoning_effort: "low" } },
@@ -232,11 +232,11 @@ describe("POST /api/try", () => {
     t.gateway.fallback("test-model", "ok");
     t.gateway.script("sim-model", [STOP]);
     t.gateway.fallback("judge-model", verdicts());
-    await tryIt({ params: { max_tokens: 123, reasoning_effort: "high", custom: { a: 1 } } });
+    await tryIt({ params: { max_tokens: 123, reasoning_effort: "high", stop: ["END"] } });
     const under = t.gateway.requestsFor("test-model")[0]!.body;
     assert.equal(under.max_tokens, 123);
     assert.equal(under.reasoning_effort, "high");
-    assert.deepEqual(under.custom, { a: 1 });
+    assert.deepEqual(under.stop, ["END"]);
     assert.equal(under.temperature, undefined, "no params are added for the model under test");
     const sim = t.gateway.requestsFor("sim-model")[0]!.body;
     assert.equal(sim.temperature, 0.2);

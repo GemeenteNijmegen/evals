@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { firstMatch, RegexTimeoutError } from "./bounded-regex.ts";
 import type { ErrorCode, ErrorParams } from "./errors.ts";
 
 /**
@@ -30,12 +31,12 @@ export const promptManifestSchema = z
     });
   });
 
-const MAX_PATTERN_LENGTH = 200;
+export const MAX_PATTERN_LENGTH = 200;
 
 /**
  * A cheap guard against catastrophic backtracking, not a proof of safety: true for a pattern that is too long
  * or has a quantified group that itself contains a quantifier, like `(a+)+`, `(\\w+\\s?)*` or `(x*){2,}`.
- * Patterns run synchronously on model replies, so this is a heuristic for a local tool.
+ * What it misses is stopped while matching, by the time limit in bounded-regex.ts.
  */
 export function isComplexPattern(pattern: string): boolean {
   if (pattern.length > MAX_PATTERN_LENGTH) return true;
@@ -86,10 +87,15 @@ const textCheckSchema = (type: "contains" | "notContains") =>
         } catch (e) {
           customIssue(ctx, ["pattern"], "invalid_pattern", `invalid regular expression: ${e instanceof Error ? e.message : String(e)}`);
         }
-        if (re && isComplexPattern(c.pattern)) {
+        if (!re) return;
+        const tooComplex = () =>
           customIssue(ctx, ["pattern"], "pattern_too_complex", `pattern is too complex: at most ${MAX_PATTERN_LENGTH} characters and no quantifier inside a quantified group`, { max: MAX_PATTERN_LENGTH });
-        } else if (re?.test("")) {
-          customIssue(ctx, ["pattern"], "pattern_matches_empty", "pattern matches the empty string");
+        if (isComplexPattern(c.pattern)) return tooComplex();
+        try {
+          if (firstMatch(re, "", { emptyToo: true }) !== undefined) customIssue(ctx, ["pattern"], "pattern_matches_empty", "pattern matches the empty string");
+        } catch (e) {
+          if (!(e instanceof RegexTimeoutError)) throw e;
+          tooComplex();
         }
       }
     });

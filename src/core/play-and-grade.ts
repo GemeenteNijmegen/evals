@@ -4,7 +4,7 @@ import { SCHEMA_VERSION, conversationDocSchema, type ConversationDoc, type RunDo
 import type { GatewayClient } from "./gateway.ts";
 import { gradeConversation, stopOnFailPredicate, type GradedVerdict } from "./grading.ts";
 import type { ConversationRef } from "./ids.ts";
-import { emptyPerRole, playConversation, type ModelSpec, type PerRole } from "./player.ts";
+import { CancelledError, emptyPerRole, playConversation, type ModelSpec, type PerRole } from "./player.ts";
 
 /** A unit of work: one conversation of a run. */
 export interface ConversationJob {
@@ -42,7 +42,8 @@ async function readExisting(store: BlobStore, key: string): Promise<{ etag: stri
 /**
  * Plays and grades one conversation of a run and stores it. Idempotent, so a duplicate delivery or a resume after a
  * restart is harmless: when the conversation has a final file (done or errored) nothing is played (no gateway call)
- * and nothing is written. A cancelled run (`cancelled.json`) starts nothing. The write is create-only, so of two
+ * and nothing is written. A cancelled run (`cancelled.json`) starts nothing, and a conversation in flight stops before
+ * its next turn and is not stored. The write is create-only, so of two
  * concurrent duplicates only the first result is kept. When the file is a `retrying` marker (Retry failed) it is
  * replaced with an overwrite-if-unchanged write against the marker's ETag, so again only one result is kept.
  *
@@ -59,14 +60,16 @@ export async function playAndGrade(
   job: ConversationJob,
 ): Promise<PlayResult> {
   const { store, run } = deps;
-  if (await store.get(keys.runCancelled(job.runId))) return "cancelled";
+  const cancelled = async () => (await store.get(keys.runCancelled(job.runId))) !== undefined;
+  if (await cancelled()) return "cancelled";
   const key = keys.conversation(job.runId, job.scenarioId, job.sampleIndex);
   const existing = await readExisting(store, key);
   if (existing === "invalid" || (existing && existing.doc.status !== "retrying")) return "exists";
   const snap = run.scenarios.find((s) => s.scenarioId === job.scenarioId);
   if (!snap) throw new Error(`scenario ${job.scenarioId} is not part of the run`);
 
-  const played = await play(run, snap, deps.gateway);
+  const played = await play(run, snap, deps.gateway, cancelled);
+  if (played === "cancelled") return "cancelled";
   const doc = conversationDoc(job, played);
   if (doc.status === "errored" && deps.closed?.()) return "exists";
   return (await write(store, key, doc, existing?.etag)) ? "written" : "exists";
@@ -133,7 +136,7 @@ function conversationDoc(job: ConversationJob, p: PlayedConversation): Conversat
   };
 }
 
-async function play(run: RunDoc, snap: RunDoc["scenarios"][number], gateway: GatewayClient): Promise<PlayedConversation> {
+async function play(run: RunDoc, snap: RunDoc["scenarios"][number], gateway: GatewayClient, cancelled: () => Promise<boolean>): Promise<PlayedConversation | "cancelled"> {
   const totals: PerRole = emptyPerRole();
   const started = Date.now();
   try {
@@ -145,6 +148,7 @@ async function play(run: RunDoc, snap: RunDoc["scenarios"][number], gateway: Gat
       simulator: { model: run.simulator.model, params: run.simulator.params } as ModelSpec,
       totals,
       shouldStop: stopOnFailPredicate(snap.scenario),
+      cancelled,
     });
     const verdicts = await gradeConversation({
       gateway,
@@ -157,6 +161,7 @@ async function play(run: RunDoc, snap: RunDoc["scenarios"][number], gateway: Gat
     });
     return { outcome: { status: "done", turns: played.turns, stopReason: played.stopReason, reportedModel: played.reportedModel }, verdicts, totals, latencyMs: Date.now() - started };
   } catch (e) {
+    if (e instanceof CancelledError) return "cancelled";
     return { outcome: { status: "errored", error: e instanceof Error ? e.message : String(e) }, verdicts: [], totals, latencyMs: Date.now() - started };
   }
 }

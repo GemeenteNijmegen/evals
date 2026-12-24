@@ -1,5 +1,6 @@
 import { GatewayError, type ChatMessage, type GatewayClient, type Usage } from "./gateway.ts";
 import { FIRST_MESSAGE_REQUEST, simulatorSystemPrompt, STOP_MARKER } from "./llm-prompts.ts";
+import { MAX_TURNS } from "./limits.ts";
 import type { Scenario } from "./schema.ts";
 
 export interface ModelSpec {
@@ -42,9 +43,17 @@ export interface PlayedConversation {
   totals: PerRole;
 }
 
+/** The run was cancelled while the conversation was being played. */
+export class CancelledError extends Error {
+  constructor() {
+    super("the run was cancelled");
+    this.name = "CancelledError";
+  }
+}
+
 /**
  * Plays one conversation: scripted opening turns first, then simulator-written user turns,
- * stopping at the stop marker or after `maxTurns` user turns (openings included).
+ * stopping at the stop marker or after `maxTurns` user turns (openings included), at most MAX_TURNS.
  * The conversation always ends with an assistant reply.
  */
 export async function playConversation(input: {
@@ -56,6 +65,8 @@ export async function playConversation(input: {
   totals?: PerRole;
   /** Called with the turns so far after each assistant reply; true ends play with stop reason `check-failed`. */
   shouldStop?: (turns: readonly Turn[]) => boolean;
+  /** Asked before every turn after the first; true ends play with a CancelledError. */
+  cancelled?: () => Promise<boolean>;
 }): Promise<PlayedConversation> {
   const { gateway, scenario, systemPrompt } = input;
   const totals = input.totals ?? emptyPerRole();
@@ -63,7 +74,9 @@ export async function playConversation(input: {
   let reportedModel: string | null = null;
   let stopReason: PlayedConversation["stopReason"] = "max-turns";
 
-  for (let userTurns = 0; userTurns < scenario.user.maxTurns; userTurns++) {
+  const maxTurns = Math.min(scenario.user.maxTurns, MAX_TURNS);
+  for (let userTurns = 0; userTurns < maxTurns; userTurns++) {
+    if (userTurns > 0 && (await input.cancelled?.())) throw new CancelledError();
     const scripted = scenario.user.opening[userTurns];
     let userText: string;
     if (scripted !== undefined) {
