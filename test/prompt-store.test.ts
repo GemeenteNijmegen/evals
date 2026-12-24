@@ -252,4 +252,36 @@ describe("prompt store: new versions", () => {
     });
     assert.deepEqual(await store().createVersion("nope", {}), { ok: false, reason: "not-found" });
   });
+
+  it("writes nothing when the family was changed since it was loaded", async () => {
+    await seed();
+    const stale = (await store().getFamilyEntry("f"))!.etag;
+    assert.ok((await store().setCurrent("f", "shorter", stale)).ok);
+    assert.deepEqual(await store().createVersion("f", { id: "late" }, stale), { ok: false, reason: "conflict" });
+    assert.ok(!(await store().getFamily("f"))!.versions.some((v) => v.id === "late"));
+  });
+
+  it("keeps the family valid when someone else saves it while the version is being written", async () => {
+    await seed();
+    const real = blobs();
+    const racing = new Proxy(real, {
+      get: (target, prop) => {
+        if (prop === "putIfAbsent")
+          return async (key: string, body: string) => {
+            const r = await target.putIfAbsent(key, body);
+            // The other save lists every version file it finds, so also the new one.
+            if (key.endsWith("/late.md")) assert.ok((await store().setCurrent("f", "shorter")).ok);
+            return r;
+          };
+        const v = Reflect.get(target, prop);
+        return typeof v === "function" ? v.bind(target) : v;
+      },
+    });
+    assert.deepEqual(await createPromptStore(racing).createVersion("f", { id: "late" }, BY), { ok: false, reason: "conflict" });
+    const { families, invalid } = await store().list();
+    assert.deepEqual(invalid, []);
+    const f = families.find((x) => x.id === "f")!;
+    assert.equal(f.current, "shorter", "the other save is kept");
+    assert.ok(f.versions.some((v) => v.id === "late"));
+  });
 });

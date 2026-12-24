@@ -76,6 +76,13 @@ describe("server startup", () => {
     assert.match(r.stderr, /does not offer "gone-model" \(JUDGE_MODEL\)/);
   });
 
+  it("prints control characters in a file name as escapes", async () => {
+    const r = await startServer({}, { "content/prompts/a\u001b[2Jb.md": "x" });
+    assert.equal(r.result, "listening", r.stderr);
+    assert.ok(!r.stderr.includes("\u001b"));
+    assert.match(r.stderr, /a\\u001b\[2Jb\.md/);
+  });
+
   it("starts with a warning when GATEWAY_BASE_URL is unset", async () => {
     const r = await startServer({});
     assert.equal(r.result, "listening", r.stderr);

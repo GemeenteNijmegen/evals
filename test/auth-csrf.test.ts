@@ -79,10 +79,15 @@ describe("CSRF protection (auth mode)", () => {
     assert.equal((await b.get(`${t.baseUrl}/api/me`)).status, 401);
   });
 
-  it("does not check logout without a session", async () => {
+  it("checks only where the request comes from for a logout without a session", async () => {
     t = await startTestApp({ oidc: {} });
-    const r = await new Browser().request(`${t.baseUrl}/auth/logout`, { method: "POST" });
-    assert.equal(r.status, 200);
+    const logout = (headers: Record<string, string>) => new Browser().request(`${t.baseUrl}/auth/logout`, { method: "POST", headers });
+    for (const headers of <Record<string, string>[]>[{}, { origin: "https://evil.example" }, { origin: t.baseUrl, "sec-fetch-site": "cross-site" }]) {
+      const r = await logout(headers);
+      assert.equal(r.status, 403, JSON.stringify(headers));
+      assert.deepEqual(r.headers.getSetCookie(), [], "the browser keeps its cookies");
+    }
+    assert.equal((await logout({ origin: t.baseUrl })).status, 200);
   });
 
   it("does not check GET requests", async () => {

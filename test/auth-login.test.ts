@@ -325,7 +325,7 @@ describe("logout", () => {
 
   it("without a session, logout still succeeds", async () => {
     t = await startTestApp({ oidc: {} });
-    const r = await new Browser().request(`${t.baseUrl}/auth/logout`, { method: "POST" });
+    const r = await new Browser().request(`${t.baseUrl}/auth/logout`, { method: "POST", headers: { origin: t.baseUrl } });
     assert.equal(r.status, 200);
   });
 

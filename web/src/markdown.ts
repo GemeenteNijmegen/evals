@@ -6,6 +6,10 @@
  * Covers what models commonly write: headings, paragraphs (single newlines kept as line breaks), **bold**,
  * *italic*, ~~strikethrough~~, `code`, fenced code blocks, bullet and numbered lists (nested), block quotes,
  * horizontal rules, GFM tables and links (http, https and mailto only; others stay text). Raw HTML is shown as text.
+ *
+ * One message must not freeze the page of everyone who opens a run, so the work is linear in the length of the message:
+ * no regular expression has two parts that can match the same characters, closing marks are looked up once, and nesting
+ * and length are limited.
  */
 
 export type Inline =
@@ -26,21 +30,52 @@ export type Block =
   | { type: "hr" }
   | { type: "table"; align: Align[]; header: Inline[][]; rows: Inline[][][] };
 
-const FENCE = /^ {0,3}(`{3,}|~{3,})\s*([^`\s]*)[^`]*$/;
-const HEADING = /^ {0,3}(#{1,6})(?:\s+(.*?))?(?:\s+#+)?\s*$/;
+/** Longer messages are shown as plain text. */
+export const MAX_MARKDOWN_LENGTH = 50_000;
+/** Lists, quotes, emphasis and links nested deeper than this are shown as text. */
+const MAX_DEPTH = 20;
+
 const HR = /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
-const QUOTE = /^ {0,3}> ?(.*)$/;
-const LIST_ITEM = /^( *)([-*+]|\d{1,9}[.)])[ \t]+(.*)$/;
-const TABLE_SEP = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/;
+const QUOTE = /^ {0,3}> ?([^]*)$/;
+const LIST_ITEM = /^( *)([-*+]|\d{1,9}[.)])[ \t]+([^]*)$/;
+
+/** The opening line of a fenced code block. */
+function fenceOf(line: string): { marker: string; lang: string } | null {
+  const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1];
+  if (!marker) return null;
+  const info = line.trim().slice(marker.length);
+  return info.includes("`") ? null : { marker, lang: info.trimStart().split(/\s/, 1)[0]! };
+}
+
+/** A heading, without the `#`s that may close it. */
+function headingOf(line: string): { level: number; text: string } | null {
+  const marks = /^ {0,3}(#{1,6})(?=\s|$)/.exec(line)?.[1];
+  if (!marks) return null;
+  const text = line.trim().slice(marks.length).trim();
+  let end = text.length;
+  while (end > 0 && text[end - 1] === "#") end--;
+  const closed = end > 0 && end < text.length && isBlank(text[end - 1]!);
+  return { level: marks.length, text: closed ? text.slice(0, end).trimEnd() : text };
+}
+
+const isTableSeparator = (line: string) => line.includes("-") && splitRow(line).every((c) => /^:?-+:?$/.test(c));
 
 const isBlank = (l: string) => l.trim() === "";
 const indentOf = (l: string) => l.length - l.trimStart().length;
 
 export function parseMarkdown(src: string): Block[] {
+  if (src.length > MAX_MARKDOWN_LENGTH) return [plain(src.split(/\r\n?|\n/))];
   return parseBlocks(src.replace(/\r\n?/g, "\n").replace(/\t/g, "    ").split("\n"));
 }
 
-function parseBlocks(lines: string[]): Block[] {
+/** Lines as they are, in one paragraph. */
+function plain(lines: string[]): Block {
+  const children = lines.flatMap((text, i): Inline[] => [...(i ? [{ type: "br" } as const] : []), ...(text ? [{ type: "text", text } as const] : [])]);
+  return { type: "paragraph", children };
+}
+
+function parseBlocks(lines: string[], depth = 0): Block[] {
+  if (depth > MAX_DEPTH) return [plain(lines)];
   const blocks: Block[] = [];
   let i = 0;
   while (i < lines.length) {
@@ -50,20 +85,20 @@ function parseBlocks(lines: string[]): Block[] {
       continue;
     }
 
-    const fence = FENCE.exec(line);
+    const fence = fenceOf(line);
     if (fence) {
-      const marker = fence[1]!;
+      const close = new RegExp(`^ {0,3}${fence.marker[0]}{${fence.marker.length},}\\s*$`);
       const body: string[] = [];
       i++;
-      while (i < lines.length && !new RegExp(`^ {0,3}${marker[0] === "`" ? "`" : "~"}{${marker.length},}\\s*$`).test(lines[i]!)) body.push(lines[i++]!);
+      while (i < lines.length && !close.test(lines[i]!)) body.push(lines[i++]!);
       i++; // closing fence (or end of input)
-      blocks.push({ type: "code", lang: fence[2] ?? "", text: body.join("\n") });
+      blocks.push({ type: "code", lang: fence.lang, text: body.join("\n") });
       continue;
     }
 
-    const heading = HEADING.exec(line);
+    const heading = headingOf(line);
     if (heading) {
-      blocks.push({ type: "heading", level: heading[1]!.length, children: parseInline(heading[2] ?? "") });
+      blocks.push({ type: "heading", level: heading.level, children: parseInline(heading.text) });
       i++;
       continue;
     }
@@ -81,11 +116,11 @@ function parseBlocks(lines: string[]): Block[] {
         body.push(q ? q[1]! : lines[i]!);
         i++;
       }
-      blocks.push({ type: "quote", children: parseBlocks(body) });
+      blocks.push({ type: "quote", children: parseBlocks(body, depth + 1) });
       continue;
     }
 
-    if (line.includes("|") && i + 1 < lines.length && TABLE_SEP.test(lines[i + 1]!) && lines[i + 1]!.includes("-")) {
+    if (line.includes("|") && i + 1 < lines.length && isTableSeparator(lines[i + 1]!)) {
       const header = splitRow(line);
       const align = splitRow(lines[i + 1]!).map((c): Align => {
         const l = c.startsWith(":");
@@ -104,7 +139,7 @@ function parseBlocks(lines: string[]): Block[] {
 
     const item = LIST_ITEM.exec(line);
     if (item) {
-      const [list, next] = parseList(lines, i);
+      const [list, next] = parseList(lines, i, depth);
       blocks.push(list);
       i = next;
       continue;
@@ -119,7 +154,7 @@ function parseBlocks(lines: string[]): Block[] {
 }
 
 function startsBlock(line: string): boolean {
-  return FENCE.test(line) || HEADING.test(line) || HR.test(line) || QUOTE.test(line) || LIST_ITEM.test(line);
+  return fenceOf(line) !== null || headingOf(line) !== null || HR.test(line) || QUOTE.test(line) || LIST_ITEM.test(line);
 }
 
 function splitRow(line: string): string[] {
@@ -142,7 +177,7 @@ function splitRow(line: string): string[] {
 }
 
 /** A list starting at `start`: items of the same kind at the same indent; deeper lines belong to the item above. */
-function parseList(lines: string[], start: number): [Block, number] {
+function parseList(lines: string[], start: number, depth: number): [Block, number] {
   const first = LIST_ITEM.exec(lines[start]!)!;
   const indent = first[1]!.length;
   const ordered = /\d/.test(first[2]!);
@@ -173,7 +208,7 @@ function parseList(lines: string[], start: number): [Block, number] {
       else break;
       i++;
     }
-    items.push(parseBlocks(body));
+    items.push(parseBlocks(body, depth + 1));
     // Blank lines between items keep the list going.
     let j = i;
     while (j < lines.length && isBlank(lines[j]!)) j++;
@@ -186,7 +221,10 @@ function parseList(lines: string[], start: number): [Block, number] {
 const PUNCT = /[!-/:-@[-`{-~]/;
 const SAFE_HREF = /^(https?:\/\/|mailto:)/i;
 
-export function parseInline(src: string): Inline[] {
+export function parseInline(src: string, depth = 0): Inline[] {
+  if (depth > MAX_DEPTH) return src ? [{ type: "text", text: src }] : [];
+  const { brackets, parens } = matchPairs(src);
+  const unclosed = new Set<string>();
   const out: Inline[] = [];
   let text = "";
   const flush = () => {
@@ -221,12 +259,12 @@ export function parseInline(src: string): Inline[] {
       continue;
     }
     if (c === "[") {
-      const close = matchBracket(src, i);
-      if (close !== -1 && src[close + 1] === "(") {
-        const end = matchParen(src, close + 1);
-        if (end !== -1) {
+      const close = brackets.get(i);
+      if (close !== undefined && src[close + 1] === "(") {
+        const end = parens.get(close + 1);
+        if (end !== undefined) {
           const href = src.slice(close + 2, end).trim().split(/\s+/)[0]!.replace(/^<|>$/g, "");
-          const label = parseInline(src.slice(i + 1, close));
+          const label = parseInline(src.slice(i + 1, close), depth + 1);
           flush();
           if (SAFE_HREF.test(href)) out.push({ type: "link", href, children: label });
           else out.push(...label);
@@ -244,10 +282,10 @@ export function parseInline(src: string): Inline[] {
         continue;
       }
     }
-    const emph = emphasisAt(src, i);
+    const emph = emphasisAt(src, i, unclosed);
     if (emph) {
       flush();
-      out.push({ type: emph.type, children: parseInline(src.slice(i + emph.width, emph.end)) });
+      out.push({ type: emph.type, children: parseInline(src.slice(i + emph.width, emph.end), depth + 1) });
       i = emph.end + emph.width;
       continue;
     }
@@ -258,43 +296,46 @@ export function parseInline(src: string): Inline[] {
   return out;
 }
 
-/** Index of the `)` closing the `(` at `open`, allowing balanced parentheses inside (URLs like wiki links). */
-function matchParen(src: string, open: number): number {
-  let depth = 0;
-  for (let k = open; k < src.length && src[k] !== "\n"; k++) {
-    if (src[k] === "(") depth++;
-    else if (src[k] === ")" && --depth === 0) return k;
+/**
+ * For every `[` and `(` the index of the mark that closes it, with balanced pairs inside (URLs like wiki links). A `(`
+ * must be closed on its own line; a backslash hides a bracket, but not a parenthesis.
+ */
+function matchPairs(src: string): { brackets: Map<number, number>; parens: Map<number, number> } {
+  const brackets = new Map<number, number>();
+  const parens = new Map<number, number>();
+  const openBrackets: number[] = [];
+  let openParens: number[] = [];
+  for (let k = 0, escaped = false; k < src.length; k++) {
+    const c = src[k]!;
+    if (c === "(") openParens.push(k);
+    else if (c === ")" && openParens.length) parens.set(openParens.pop()!, k);
+    else if (c === "\n") openParens = [];
+    else if (c === "[" && !escaped) openBrackets.push(k);
+    else if (c === "]" && !escaped && openBrackets.length) brackets.set(openBrackets.pop()!, k);
+    escaped = c === "\\" && !escaped;
   }
-  return -1;
-}
-
-function matchBracket(src: string, open: number): number {
-  let depth = 0;
-  for (let k = open; k < src.length; k++) {
-    if (src[k] === "\\") k++;
-    else if (src[k] === "[") depth++;
-    else if (src[k] === "]" && --depth === 0) return k;
-  }
-  return -1;
+  return { brackets, parens };
 }
 
 /**
  * Emphasis opening at `i`: `**`/`__` strong, `*`/`_` em, `~~` del. The opener must be followed by non-space and the
- * closer preceded by non-space; `_` must not sit inside a word (snake_case stays as is).
+ * closer preceded by non-space; `_` must not sit inside a word (snake_case stays as is). `unclosed` remembers the marks
+ * without a closer in the rest of `src`, so that is found out only once.
  */
-function emphasisAt(src: string, i: number): { type: "strong" | "em" | "del"; width: number; end: number } | null {
+function emphasisAt(src: string, i: number, unclosed: Set<string>): { type: "strong" | "em" | "del"; width: number; end: number } | null {
   const c = src[i]!;
   if (c !== "*" && c !== "_" && c !== "~") return null;
   const double = src[i + 1] === c;
   if (c === "~" && !double) return null;
   const width = double ? 2 : 1;
   const delim = c.repeat(width);
+  if (unclosed.has(delim)) return null;
   const after = src[i + width];
   if (after === undefined || /\s/.test(after) || after === c) return null;
   if (c === "_" && i > 0 && /\w/.test(src[i - 1]!)) return null;
   for (let k = i + width + 1; k <= src.length - width; k++) {
     if (src[k - 1] === "\\") continue;
-    if (src.slice(k, k + width) !== delim) continue;
+    if (!src.startsWith(delim, k)) continue;
     if (/\s/.test(src[k - 1]!)) continue;
     if (src[k + width] === c) continue; // part of a longer run
     if (width === 1 && src[k - 1] === c) continue;
@@ -302,5 +343,6 @@ function emphasisAt(src: string, i: number): { type: "strong" | "em" | "del"; wi
     if (src.slice(i + width, k).includes("\n\n")) return null;
     return { type: c === "~" ? "del" : width === 2 ? "strong" : "em", width, end: k };
   }
+  unclosed.add(delim);
   return null;
 }

@@ -387,13 +387,14 @@ export function createPromptStore(blobs: BlobStore) {
       if (notes.length > MAX_NOTE_LENGTH) errors.notes = tooLong(MAX_NOTE_LENGTH);
       if (Object.keys(errors).length) return { ok: false, reason: "invalid", errors };
       if (f.versions.some((v) => v.id === id)) return { ok: false, reason: "exists" };
+      // Before the file is written: from then on it is a version of the family, for everyone.
+      if (ifMatch !== undefined && ifMatch !== cur.etag) return { ok: false, reason: "conflict" };
       const content = (await blobs.get(keys.promptVersion(family, from)))?.body ?? "";
       if (!(await blobs.putIfAbsent(keys.promptVersion(family, id), content))) return { ok: false, reason: "exists" };
       const w = await writeManifest({ ...f, versions: [...f.versions, { id, ...(notes ? { notes } : {}) }] }, ifMatch ?? cur.etag);
-      if (!w.ok) {
-        await blobs.delete(keys.promptVersion(family, id)); // never listed, so nothing can have read it
-        return { ok: false, reason: "conflict" };
-      }
+      // Someone saved the manifest in between. The file stays: their save may list it already, and a listed version
+      // without a file makes the whole family invalid. Unlisted, it is a version like any other, only without notes.
+      if (!w.ok) return { ok: false, reason: "conflict" };
       await writeStamp(blobs, keys.promptVersion(family, id), by);
       return { ok: true, value: { family, id, content }, etag: w.etag };
     },

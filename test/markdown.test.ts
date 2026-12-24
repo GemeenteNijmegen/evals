@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { parseInline, parseMarkdown } from "../web/src/markdown.ts";
+import { MAX_MARKDOWN_LENGTH, parseInline, parseMarkdown } from "../web/src/markdown.ts";
 
 const text = (t: string) => ({ type: "text", text: t });
 
@@ -100,5 +100,47 @@ describe("parseMarkdown", () => {
 
   it("treats an unclosed fence as code to the end", () => {
     assert.deepEqual(parseMarkdown("```\nopen"), [{ type: "code", lang: "", text: "open" }]);
+  });
+});
+
+describe("parseMarkdown on unusual messages", () => {
+  const size = MAX_MARKDOWN_LENGTH - 100;
+  const fill = (s: string) => s.repeat(Math.floor(size / s.length));
+  const shapes: Record<string, string> = {
+    "spaces in a heading": `# a${" ".repeat(size)}\u2028b`,
+    "spaces after a fence": `\`\`\`${" ".repeat(size)}\``,
+    "spaces in a list item": `- ${" ".repeat(size)}\u2028b`,
+    "spaces in a table separator": `a|b\n|${" ".repeat(size)}x-`,
+    "nested quotes": fill(">"),
+    "nested list items": fill("- "),
+    "unclosed brackets": fill("["),
+    "unclosed links": fill("[]("),
+    "unclosed emphasis": fill("*a **b "),
+  };
+  for (const [name, src] of Object.entries(shapes)) {
+    it(`stays fast: ${name}`, () => {
+      const start = performance.now();
+      parseMarkdown(src);
+      const ms = performance.now() - start;
+      assert.ok(ms < 500, `took ${Math.round(ms)} ms`);
+    });
+  }
+
+  it("shows what is nested too deep as text", () => {
+    const shown = JSON.stringify(parseMarkdown(`${"> ".repeat(100)}deep`));
+    assert.match(shown, /> > deep/);
+    assert.ok(shown.split('"quote"').length < 30);
+  });
+
+  it("shows a very long message as plain text, line by line", () => {
+    const long = "x".repeat(MAX_MARKDOWN_LENGTH);
+    assert.deepEqual(parseMarkdown(`**a**\n\n${long}`), [{ type: "paragraph", children: [text("**a**"), { type: "br" }, { type: "br" }, text(long)] }]);
+  });
+
+  it("finds the closing mark of a heading, a link and a table", () => {
+    assert.deepEqual(parseMarkdown("## a # b ##"), [{ type: "heading", level: 2, children: [text("a # b")] }]);
+    assert.deepEqual(parseMarkdown("# C#"), [{ type: "heading", level: 1, children: [text("C#")] }]);
+    assert.deepEqual(parseInline("[a [b] c](https://x.example)"), [{ type: "link", href: "https://x.example", children: [text("a [b] c")] }]);
+    assert.equal(parseMarkdown("a | b\n--- | :-:\n1 | 2")[0]!.type, "table");
   });
 });

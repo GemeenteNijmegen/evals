@@ -1,3 +1,4 @@
+import { printable } from "../core/printable.ts";
 import { parseArgs } from "node:util";
 import { storeFromUrl } from "../blob/from-url.ts";
 import { prepareStore } from "../blob/prepare.ts";
@@ -9,6 +10,10 @@ import { RunInputError } from "../core/run-engine.ts";
 import { parseVersionId, type CreateRunInput, type RunDetail } from "../core/run-types.ts";
 import { migratePrompts } from "../core/migrate-prompts.ts";
 import { createServices } from "../core/services.ts";
+
+// Lines can hold text from models, the gateway and file names.
+const print = (line: string) => console.log(printable(line));
+const printError = (line: string) => console.error(printable(line));
 
 const USAGE = `Usage: npm run eval -- --model <alias> [options]
        npm run eval -- --list-models
@@ -153,12 +158,12 @@ function summarize(run: RunDetail): string[] {
 async function runMigratePrompts(): Promise<number> {
   try {
     const { moved, skipped } = await migratePrompts(storeFromUrl(loadConfig().store));
-    for (const m of moved) console.log(`prompts/${m.from} -> prompts/${m.to}`);
-    for (const k of skipped) console.log(`skipped prompts/${k.file}: ${k.reason}`);
-    if (!moved.length && !skipped.length) console.log("nothing to migrate: no flat prompt files");
+    for (const m of moved) print(`prompts/${m.from} -> prompts/${m.to}`);
+    for (const k of skipped) print(`skipped prompts/${k.file}: ${k.reason}`);
+    if (!moved.length && !skipped.length) print("nothing to migrate: no flat prompt files");
     return 0;
   } catch (e) {
-    console.error(`error: ${(e as Error).message}`);
+    printError(`error: ${(e as Error).message}`);
     return 1;
   }
 }
@@ -167,17 +172,17 @@ async function main(argv: string[]): Promise<number> {
   loadDotEnv();
   // The CLI is local only: with auth on, its writes would carry no user.
   if (process.env.OIDC_ISSUER?.trim()) {
-    console.error("error: the CLI does not run with OIDC_ISSUER set: its writes would be unattributed. Unset OIDC_ISSUER to use it locally; deployed instances are used through the web app.");
+    printError("error: the CLI does not run with OIDC_ISSUER set: its writes would be unattributed. Unset OIDC_ISSUER to use it locally; deployed instances are used through the web app.");
     return 1;
   }
-  if (argv[0] === "migrate-prompts") return argv.length === 1 ? runMigratePrompts() : (console.error("error: migrate-prompts takes no arguments"), 2);
+  if (argv[0] === "migrate-prompts") return argv.length === 1 ? runMigratePrompts() : (printError("error: migrate-prompts takes no arguments"), 2);
   let input;
   try {
     input = parseCli(argv);
   } catch (e) {
     if (!(e instanceof UsageError)) throw e;
     console.error(USAGE);
-    for (const [f, m] of Object.entries(e.errors)) console.error(`error: ${f}: ${m}`);
+    for (const [f, m] of Object.entries(e.errors)) printError(`error: ${f}: ${m}`);
     return 2;
   }
   if (input === "help") {
@@ -190,11 +195,11 @@ async function main(argv: string[]): Promise<number> {
       const config = loadConfig();
       for (const id of await listModels(requireGateway(config))) {
         const tags = [id === config.simulator.model && "simulator default", id === config.judge.model && "judge default"].filter(Boolean);
-        console.log(tags.length ? `${id}  (${tags.join(", ")})` : id);
+        print(tags.length ? `${id}  (${tags.join(", ")})` : id);
       }
       return 0;
     } catch (e) {
-      console.error(`error: ${(e as Error).message}`);
+      printError(`error: ${(e as Error).message}`);
       return 1;
     }
   }
@@ -212,7 +217,7 @@ async function main(argv: string[]): Promise<number> {
       await verifyGateway({ ...config.gateway, baseUrl: config.gateway.baseUrl }, required);
     }
   } catch (e) {
-    console.error(`error: ${(e as Error).message}`);
+    printError(`error: ${(e as Error).message}`);
     return 1;
   }
   let services;
@@ -224,7 +229,7 @@ async function main(argv: string[]): Promise<number> {
     await prepareStore(store);
     services = createServices(config, { resume: false, store, inProcessQueue: true });
   } catch (e) {
-    console.error(`error: ${(e as Error).message}`);
+    printError(`error: ${(e as Error).message}`);
     return 1;
   }
   const { engine } = services;
@@ -235,11 +240,11 @@ async function main(argv: string[]): Promise<number> {
     } catch (e) {
       if (e instanceof RunInputError) {
         console.error(USAGE);
-        for (const [f, m] of Object.entries(fieldMessages(e.errors))) console.error(`error: ${f}: ${m}`);
+        for (const [f, m] of Object.entries(fieldMessages(e.errors))) printError(`error: ${f}: ${m}`);
         return 2;
       }
       if (e instanceof ConfigError) {
-        console.error(`error: ${e.message}`);
+        printError(`error: ${e.message}`);
         return 1;
       }
       throw e;
@@ -248,7 +253,7 @@ async function main(argv: string[]): Promise<number> {
     const runIds = ids.baselineId === null ? [ids.id] : [ids.baselineId, ids.id];
     for (const id of runIds) {
       const start = (await engine.progress(id))!;
-      console.log(`Run ${id} started: ${start.total} conversations${ids.baselineId === null ? "" : id === ids.id ? " (tested)" : " (comparison)"}`);
+      print(`Run ${id} started: ${start.total} conversations${ids.baselineId === null ? "" : id === ids.id ? " (tested)" : " (comparison)"}`);
     }
     // Progress is read from the store, not pushed: poll until every run has nothing pending or running.
     const reported = new Set<string>();
@@ -268,13 +273,13 @@ async function main(argv: string[]): Promise<number> {
           if (c.status === "errored") n.errored++;
           const counts = `[${n.finished}/${p.total}, ${n.errored} errored]`;
           const prefix = runIds.length > 1 ? `run ${id} ` : "";
-          console.log(`${prefix}${c.status === "done" ? "done   " : "ERRORED"} ${c.scenarioId}#${c.sampleIndex} ${counts}${c.error ? ` ${c.error}` : ""}`);
+          print(`${prefix}${c.status === "done" ? "done   " : "ERRORED"} ${c.scenarioId}#${c.sampleIndex} ${counts}${c.error ? ` ${c.error}` : ""}`);
         }
       }
       if (finished) break;
       await new Promise((r) => setTimeout(r, 250));
     }
-    for (const id of runIds) for (const l of summarize((await engine.getRun(id))!)) console.log(l);
+    for (const id of runIds) for (const l of summarize((await engine.getRun(id))!)) print(l);
     return 0;
   } finally {
     await services.close();
@@ -286,7 +291,7 @@ main(process.argv.slice(2)).then(
     process.exitCode = code;
   },
   (e) => {
-    console.error(`error: ${e instanceof Error ? e.message : String(e)}`);
+    printError(`error: ${e instanceof Error ? e.message : String(e)}`);
     process.exitCode = 1;
   },
 );
