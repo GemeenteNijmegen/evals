@@ -1,6 +1,6 @@
 {
   "name": "@gemeentenijmegen/evals",
-  "version": "0.1.1",
+  "version": "0.1.3",
   "description": "Evaluate LLM assistants with simulated conversations and a judge. The package holds the prebuilt AWS Lambda bundles.",
   "license": "EUPL-1.2",
   "repository": {
