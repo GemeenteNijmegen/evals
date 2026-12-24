@@ -106,6 +106,15 @@ describe("eval CLI", () => {
     assert.match(r.stdout, /Run id: [0-9a-z]{26}/);
   });
 
+  it("prints control characters from the gateway as escapes", async () => {
+    gw = await startGateway();
+    gw.models = ["ok", "evil\u001b[2Jmodel"];
+    const r = await runCli(["--list-models"], { GATEWAY_BASE_URL: gw.baseUrl });
+    assert.equal(r.code, 0, r.stderr);
+    assert.ok(!r.stdout.includes("\u001b"));
+    assert.match(r.stdout, /evil\\u001b\[2Jmodel/);
+  });
+
   it("plays in-process whatever QUEUE says (it waits for the run itself; an SQS queue would leave it to a worker)", async () => {
     gw = await startGateway();
     gw.fallback("test-model", "Happy to help.");

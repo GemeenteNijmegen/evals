@@ -1,3 +1,4 @@
+import { printable } from "./printable.ts";
 import type { z } from "zod";
 import type { BlobStore } from "../blob/store.ts";
 
@@ -11,7 +12,7 @@ export type DocResult<T> = { ok: true; doc: T; etag: string } | { ok: false; err
  */
 export function createDocCache(store: BlobStore, opts: { max?: number; warn?: (message: string) => void } = {}) {
   const max = opts.max ?? 2000;
-  const warn = opts.warn ?? ((m: string) => console.warn(`warning: ${m}`));
+  const warn = opts.warn ?? ((m: string) => console.warn(printable(`warning: ${m}`)));
   const lru = new Map<string, unknown>(); // insertion order = recency
   const reported = new Set<string>();
 

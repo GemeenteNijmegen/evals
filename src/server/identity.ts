@@ -57,7 +57,8 @@ export function oidcIdentity(deps: { sessions: SessionService; users: UserServic
         req.csrfToken = session.csrfToken;
         return next();
       }
-      const page = (req.method === "GET" || req.method === "HEAD") && !req.path.startsWith("/api/") && req.path !== "/api";
+      const path = req.path.toLowerCase(); // routes match in any case, so /API/... is the API too
+      const page = (req.method === "GET" || req.method === "HEAD") && !path.startsWith("/api/") && path !== "/api";
       if (!page) return void res.status(401).json(apiError("unauthenticated", "sign in to continue"));
       if (PUBLIC_ASSET.test(req.path)) return next();
       res.redirect(`/auth/login?returnTo=${encodeURIComponent(req.originalUrl)}`);
@@ -82,7 +83,8 @@ export function csrfGuard(oidc: { appUrl: string }): express.RequestHandler {
 
 /**
  * CSRF guard for `POST /auth/logout`, mounted ahead of the identity middleware (the logout route lives in `authRoutes`).
- * With a session it applies the same checks as `csrfGuard`; without one there is nothing to protect and logout stays open.
+ * With a session it applies the same checks as `csrfGuard`. Without one it still checks where the request comes from:
+ * the browser leaves the SameSite cookie out of a cross-site request, but logout would clear it all the same.
  */
 export function logoutCsrfGuard(oidc: { appUrl: string }, sessions: SessionService): express.RequestHandler {
   return async (req, res, next) => {
@@ -90,28 +92,30 @@ export function logoutCsrfGuard(oidc: { appUrl: string }, sessions: SessionServi
       if (req.method === "GET" || req.method === "HEAD") return next();
       const cookie = parseCookies(req.headers.cookie)[SESSION_COOKIE];
       const session = cookie ? await sessions.lookup(cookie) : undefined;
-      if (!session) return next();
-      reject(req, res, oidc.appUrl, session.csrfToken) ? undefined : next();
+      const refused = session ? reject(req, res, oidc.appUrl, session.csrfToken) : refuse(res, wrongSource(req, oidc.appUrl));
+      if (!refused) next();
     } catch (e) {
       next(e);
     }
   };
 }
 
-/** Sends 403 `csrf_failed` and returns true when the request fails any of the CSRF layers. */
-function reject(req: express.Request, res: express.Response, appUrl: string, sessionToken: string | undefined): boolean {
-  const token = req.headers["x-csrf-token"];
-  const reason =
-    req.headers.origin !== new URL(appUrl).origin
-      ? "origin"
-      : (req.headers["sec-fetch-site"] ?? "same-origin") !== "same-origin"
-        ? "sec-fetch-site"
-        : !req.is("application/json")
-          ? "content type"
-          : typeof token !== "string" || !sessionToken || !safeEqual(token, sessionToken)
-            ? "token"
-            : undefined;
+/** Why a request does not come from a page of the app itself, or undefined when it does. */
+function wrongSource(req: express.Request, appUrl: string): string | undefined {
+  if (req.headers.origin !== new URL(appUrl).origin) return "origin";
+  return (req.headers["sec-fetch-site"] ?? "same-origin") !== "same-origin" ? "sec-fetch-site" : undefined;
+}
+
+/** Sends 403 `csrf_failed` and returns true when there is a reason to. */
+function refuse(res: express.Response, reason: string | undefined): boolean {
   if (!reason) return false;
   res.status(403).json(apiError("csrf_failed", `request rejected (${reason}): writes must come from the app itself`));
   return true;
+}
+
+/** Sends 403 `csrf_failed` and returns true when the request fails any of the CSRF layers. */
+function reject(req: express.Request, res: express.Response, appUrl: string, sessionToken: string | undefined): boolean {
+  const token = req.headers["x-csrf-token"];
+  const badToken = typeof token !== "string" || !sessionToken || !safeEqual(token, sessionToken);
+  return refuse(res, wrongSource(req, appUrl) ?? (!req.is("application/json") ? "content type" : badToken ? "token" : undefined));
 }

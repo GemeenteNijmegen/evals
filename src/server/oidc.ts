@@ -10,6 +10,7 @@
  *
  * No access or refresh token is kept: the ID token is read once at the callback and dropped.
  */
+import { printable } from "../core/printable.ts";
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
 import express from "express";
 import * as client from "openid-client";
@@ -69,7 +70,9 @@ export function parseCookies(header: string | undefined): Record<string, string>
   for (const part of (header ?? "").split(";")) {
     const eq = part.indexOf("=");
     if (eq < 0) continue;
-    const name = part.slice(0, eq).trim();
+    // Only spaces and tabs. `trim` also removes characters that a browser sees as part of the name, and then another
+    // subdomain could set a cookie that passes for a `__Host-` one.
+    const name = part.slice(0, eq).replace(/^[ \t]+/, "");
     if (!(name in out)) {
       try {
         out[name] = decodeURIComponent(part.slice(eq + 1).trim());
@@ -159,12 +162,12 @@ export function authRoutes(deps: { config: OidcConfig; provider: OidcProvider; u
         });
         claims = { ...tokens.claims() };
       } catch (e) {
-        console.warn(`login failed: ${(e as Error).message}`);
+        console.warn(printable(`login failed: ${(e as Error).message}`));
         return shell(res, 400);
       }
       const roles = rolesOf(claimAt(claims, cfg.rolesClaim));
       if (!roles.includes(cfg.requiredRole)) {
-        console.warn(`access denied for ${String(claims.sub)}: no ${cfg.requiredRole} in ${cfg.rolesClaim} of the ID token (found [${roles.join(", ")}])`);
+        console.warn(printable(`access denied for ${String(claims.sub)}: no ${cfg.requiredRole} in ${cfg.rolesClaim} of the ID token (found [${roles.join(", ")}])`));
         return res.redirect("/auth/denied");
       }
       const name = [claimAt(claims, cfg.nameClaim), claims.preferred_username, claims.sub].find((v): v is string => typeof v === "string" && v !== "");

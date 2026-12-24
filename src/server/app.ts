@@ -61,7 +61,13 @@ export function createApp(config: AppConfig, opts: { chooseLeft?: ChooseLeft; st
   if (config.oidc && !opts.oidc) throw new Error("auth mode needs the discovered OIDC provider: pass `oidc: await discoverOidc(config.oidc)`");
   const app = express() as EvalsApp;
   app.shutdown = close;
-  // DNS-rebinding guard, first so it covers static files too: a page on evil.example that resolves to 127.0.0.1 still
+  // No page may show the app in a frame: it could lay the app under its own content and catch clicks.
+  app.use((_req, res, next) => {
+    res.setHeader("Content-Security-Policy", "frame-ancestors 'none'");
+    res.setHeader("X-Frame-Options", "DENY");
+    next();
+  });
+  // DNS-rebinding guard, before all routes so it covers static files too: a page on evil.example that resolves to 127.0.0.1 still
   // sends `Host: evil.example`. Off only with the explicit ALLOW_UNAUTHENTICATED override.
   if (!config.allowUnauthenticated && !config.oidc) {
     app.use((req, res, next) => {

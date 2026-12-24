@@ -1,3 +1,4 @@
+import { printable } from "../core/printable.ts";
 import { storeFromUrl } from "../blob/from-url.ts";
 import { prepareStore } from "../blob/prepare.ts";
 import { ConfigError, loadConfig, type AppConfig } from "../core/config.ts";
@@ -8,7 +9,7 @@ import { discoverOidc, type OidcProvider } from "./oidc.ts";
 
 /** Prints the error and exits 1: a startup failure is fatal for every entry point. */
 function die(message: string): never {
-  console.error(`error: ${message}`);
+  console.error(printable(`error: ${message}`));
   process.exit(1);
 }
 
@@ -64,7 +65,7 @@ export async function startApp(adjust?: (config: AppConfig) => void): Promise<{ 
 
   // Report content the app cannot use, such as flat prompt files left over from before prompt families.
   const { invalid: invalidPrompts } = await createPromptStore(store).list();
-  for (const f of invalidPrompts) console.warn(`warning: content/prompts/${f.file}: ${f.errors.join("; ")}`);
+  for (const f of invalidPrompts) console.warn(printable(`warning: content/prompts/${f.file}: ${f.errors.join("; ")}`));
 
   return { app: createApp(config, { store, oidc }), config };
 }
