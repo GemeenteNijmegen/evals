@@ -1,7 +1,9 @@
 /**
- * Deterministic checks: grade a rubric criterion without the judge. Pure, no I/O, no Node imports (the web
- * bundle imports the types). Only assistant replies are looked at; user turns are never checked.
+ * Deterministic checks: grade a rubric criterion without the judge. Pure, no I/O (the web bundle imports only the
+ * types). Only assistant replies are looked at; user turns are never checked.
  */
+
+import { firstMatch } from "./bounded-regex.ts";
 
 /** A check as the scenario stores it (after schema defaults). Exactly one of `text` / `pattern` is set on the text checks. */
 export type Check =
@@ -50,7 +52,7 @@ export const wordCount = (s: string): number => s.split(/\s+/).filter(Boolean).l
 /** Whether a check judges each reply on its own (and so can stop a conversation) rather than the conversation as a whole. */
 export const isPerReplyCheck = (check: Check): boolean => check.type !== "contains";
 
-/** Grades one check against a transcript. */
+/** Grades one check against a transcript. Throws RegexTimeoutError when the pattern takes too long. */
 export function runCheck(check: Check, turns: readonly ReplyTurn[]): CheckResult {
   const replies = turns.filter((t) => t.role === "assistant").map((t) => t.content);
   if (check.type === "maxWords") {
@@ -62,13 +64,12 @@ export function runCheck(check: Check, turns: readonly ReplyTurn[]): CheckResult
     }
     return { pass: true, detail: { type: "maxWords", ...longest } };
   }
-  const base = checkRegExp(check);
-  const re = new RegExp(base.source, `${base.flags}g`);
+  const re = checkRegExp(check);
   for (const [replyIndex, reply] of replies.entries()) {
     // Zero-length matches are ignored (the schema rejects such patterns; old snapshots may still have one).
-    const m = [...reply.matchAll(re)].find((x) => x[0] !== "");
-    if (!m) continue;
-    return { pass: check.type === "contains", detail: { type: check.type, replyIndex, match: m[0] } };
+    const match = firstMatch(re, reply);
+    if (match === undefined) continue;
+    return { pass: check.type === "contains", detail: { type: check.type, replyIndex, match } };
   }
   return { pass: check.type === "notContains", detail: { type: check.type } };
 }

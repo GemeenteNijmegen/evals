@@ -96,25 +96,25 @@ describe("creating a run: snapshots and recorded configuration", () => {
     for (const r of t.gateway.requestsFor("test-model")) assert.equal(r.messages[0]!.content, PROMPT);
   });
 
-  it("records run settings: label, model params as-is, samples, baseline, simulator and judge models and params", async () => {
+  it("records run settings: label, model params, samples, baseline, simulator and judge models and params", async () => {
     await boot([scenario("a")], {
       simulator: { model: "sim-model", params: { temperature: 0.1 } },
       judge: { model: "judge-model", params: { temperature: 0, reasoning_effort: "low" } },
     });
     const base = await startRun({ label: "baseline" });
     await t.waitForRun(base.body.id);
-    const id = (await startRun({ label: "My run", params: { max_tokens: 321, custom: { x: 1 } }, samplesPerScenario: 3, baselineRunId: base.body.id })).body.id;
+    const id = (await startRun({ label: "My run", params: { max_tokens: 321, stop: ["END"] }, samplesPerScenario: 3, baselineRunId: base.body.id })).body.id;
     const run = await t.waitForRun(id);
     assert.equal(run.label, "My run");
     assert.equal(run.model, "test-model");
-    assert.deepEqual(run.modelParams, { max_tokens: 321, custom: { x: 1 } });
+    assert.deepEqual(run.modelParams, { max_tokens: 321, stop: ["END"] });
     assert.equal(run.samplesPerScenario, 3);
     assert.equal(run.baselineRunId, base.body.id);
     assert.deepEqual(run.simulator, { model: "sim-model", params: { temperature: 0.1 } });
     assert.deepEqual(run.judge, { model: "judge-model", params: { temperature: 0, reasoning_effort: "low" } });
     const sent = t.gateway.requestsFor("test-model").at(-1)!.body;
     assert.equal(sent.max_tokens, 321);
-    assert.deepEqual(sent.custom, { x: 1 });
+    assert.deepEqual(sent.stop, ["END"]);
     assert.equal(sent.temperature, undefined);
   });
 

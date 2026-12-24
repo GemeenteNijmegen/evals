@@ -16,7 +16,7 @@ The words this project uses. Use them as defined here, in code, UI and docs. The
 - **Check** (NL: *controle*): a deterministic test that grades a criterion instead of the judge: `notContains` / `maxWords` per assistant reply, `contains` over the whole conversation. Its result is a verdict, not a judgement.
 - **Stop on fail** (NL: *Afbreken bij fout*): a flag on a per-reply check that ends the conversation at the first failing reply.
 - **Run** (NL: *run*): selected scenarios played against one model configuration, each sampled N times. Tests either a model or a prompt version. Its status is derived from the stored files: `running`, `done` or `cancelled`.
-- **Cancelled** (NL: *geannuleerd*): a run someone stopped with Cancel. No new conversations start; those in flight finish and are kept. A cancelled run is not resumed and cannot be retried.
+- **Cancelled** (NL: *geannuleerd*): a run someone stopped with Cancel. No new conversations start, and those in flight stop before their next turn. Finished ones are kept. A cancelled run is not resumed and cannot be retried.
 - **Model under test** (player; NL: *getest model*): the model whose replies are being evaluated.
 - **Simulated user** (simulator; NL: *gesimuleerde gebruiker*): the pinned model that writes the user's turns from the persona and goal.
 - **Judge** (NL: *beoordelaar*): the pinned model that grades each conversation against the rubric.

@@ -16,15 +16,17 @@ export interface FakeSqs {
   actions: string[];
   /** Bodies of messages sent and not yet deleted. */
   pending(): string[];
-  /** Milliseconds SendMessage waits before it stores the message (a slow queue). */
+  /** Milliseconds SendMessageBatch waits before it stores the messages (a slow queue). */
   sendDelayMs: number;
-  /** SendMessage answers 500 while true (an unavailable queue). */
+  /** SendMessageBatch answers 500 while true (an unavailable queue). */
   failSends: boolean;
+  /** Messages for which this returns true are reported as failed in an otherwise successful batch. */
+  rejectBody?: (body: string) => boolean;
   close(): Promise<void>;
 }
 
 /**
- * A small in-memory SQS (AWS JSON protocol) with one queue: SendMessage, ReceiveMessage (long poll, visibility timeout,
+ * A small in-memory SQS (AWS JSON protocol) with one queue: SendMessageBatch, ReceiveMessage (long poll, visibility timeout,
  * ApproximateReceiveCount), DeleteMessage, ChangeMessageVisibility and GetQueueAttributes. No redrive: dead-lettering
  * is the consumer's or the real service's job.
  */
@@ -50,12 +52,17 @@ export async function startFakeSqs(): Promise<FakeSqs> {
     let gone = false;
     res.on("close", () => (gone = true));
     switch (action) {
-      case "SendMessage": {
+      case "SendMessageBatch": {
         if (fake.failSends) return reply(500, { __type: "InternalFailure", message: "queue unavailable" });
         if (fake.sendDelayMs) await new Promise((r) => setTimeout(r, fake.sendDelayMs));
-        const m: Message = { id: `m${++seq}`, body: input.MessageBody, receiveCount: 0, visibleAt: 0 };
-        messages.push(m);
-        return reply(200, { MessageId: m.id });
+        const entries = input.Entries as { Id: string; MessageBody: string }[];
+        if (!entries.length || entries.length > 10) return reply(400, { __type: "TooManyEntriesInBatchRequest", message: "1 to 10 entries" });
+        const accepted = entries.filter((e) => !fake.rejectBody?.(e.MessageBody));
+        for (const e of accepted) messages.push({ id: `m${++seq}`, body: e.MessageBody, receiveCount: 0, visibleAt: 0 });
+        return reply(200, {
+          Successful: accepted.map((e) => ({ Id: e.Id })),
+          Failed: entries.filter((e) => !accepted.includes(e)).map((e) => ({ Id: e.Id, Code: "InternalError", SenderFault: false })),
+        });
       }
       case "ReceiveMessage": {
         const max = Math.min(input.MaxNumberOfMessages ?? 1, 10);

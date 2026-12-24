@@ -157,7 +157,7 @@ describe("cancel and resume", () => {
     const [e] = (await s.runs.errored(s.run.id))!;
     await markRetrying(s.store, e!.ref, e!.etag, e!.doc);
     const jobs: any[] = [];
-    const n = await resumeRuns(s.store, { enqueue: (j) => void jobs.push(j) });
+    const n = await resumeRuns(s.store, { enqueue: (...js) => void jobs.push(...js) });
     assert.equal(n, 3);
     assert.deepEqual(jobs.map((j) => `${j.runId === s.run.id ? "r" : "other"}:${j.scenarioId}/${j.sampleIndex}`), ["r:a/1", "r:b/0", "r:b/1"]);
   });

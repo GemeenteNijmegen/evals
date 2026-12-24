@@ -8,6 +8,8 @@ import { createGatewayClient, type GatewayClient } from "./gateway.ts";
 import { newRunId, type ConversationRef } from "./ids.ts";
 import { failConversation, markRetrying, playAndGrade, unmarkRetrying, type ConversationJob } from "./play-and-grade.ts";
 import type { ModelSpec } from "./player.ts";
+import { MAX_CONVERSATIONS } from "./limits.ts";
+import { unknownParams, unknownParamsError } from "./model-params.ts";
 import { resumeRuns } from "./resume.ts";
 import { createRunStore, RUN_ID, type RunStore } from "./run-store.ts";
 import { createInProcessQueue, type InProcessQueue, type WorkQueue } from "./work-queue.ts";
@@ -60,7 +62,7 @@ export class RunInputError extends Error {
  * file with a `retrying` marker (overwrite-if-unchanged) before enqueueing, and `playAndGrade` replaces the marker.
  * At creation, with the in-process queue only (an external queue is durable), `resumeRuns` enqueues the missing and retrying conversations of runs that are not done or cancelled
  * (several instances on one store each resume them; results stay correct, interrupted work may be paid for per instance).
- * Cancel writes `cancelled.json`; `playAndGrade` then starts nothing for the run.
+ * Cancel writes `cancelled.json`; `playAndGrade` then starts nothing for the run and stops what it is playing before the next turn.
  */
 export interface RunEngine {
   /**
@@ -83,7 +85,7 @@ export interface RunEngine {
    */
   retryFailed(id: string): Promise<{ ok: true; count: number } | { ok: false; reason: "not_found" | "running" | "cancelled" | "nothing_to_retry" }>;
   /**
-   * Cancels a running run: no new conversation starts, those in flight finish and are stored. Cancelling a cancelled
+   * Cancels a running run: no new conversation starts, those in flight stop before their next turn. Cancelling a cancelled
    * run is a no-op; a finished run cannot be cancelled.
    */
   cancel(id: string, userId: string): Promise<{ ok: true } | { ok: false; reason: "not_found" | "not_running" }>;
@@ -131,17 +133,17 @@ export function createRunEngine(deps: {
     await playAndGrade({ store, gateway, run, closed: () => closed }, job);
   });
 
-  function enqueueRun(run: RunDoc) {
-    for (const s of [...run.scenarios].sort((a, b) => (a.scenarioId < b.scenarioId ? -1 : 1))) {
-      for (let sampleIndex = 0; sampleIndex < run.samplesPerScenario; sampleIndex++) queue.enqueue({ runId: run.id, scenarioId: s.scenarioId, sampleIndex });
-    }
-  }
-  /** Waits until the queue has accepted everything enqueued, so no work is left for after the response (Lambda Web Function). */
-  const flushed = () => queue.flush?.();
-  /** `flushed`, but a failure becomes a QueueError after `undo` has cleaned up what the failed enqueue left behind. */
-  const delivered = async (undo: () => Promise<void>) => {
+  const jobsOf = (run: RunDoc): ConversationJob[] =>
+    [...run.scenarios]
+      .sort((a, b) => (a.scenarioId < b.scenarioId ? -1 : 1))
+      .flatMap((s) => Array.from({ length: run.samplesPerScenario }, (_, sampleIndex) => ({ runId: run.id, scenarioId: s.scenarioId, sampleIndex })));
+  /**
+   * Waits until the queue has accepted the jobs, so no work is left for after the response (Lambda Web Function). A
+   * failure becomes a QueueError after `undo` has cleaned up what the failed enqueue left behind.
+   */
+  const deliver = async (jobs: ConversationJob[], undo: () => Promise<void>) => {
     try {
-      await flushed();
+      await queue.enqueue(...jobs);
     } catch (e) {
       await undo().catch(() => {});
       throw new QueueError(e instanceof Error ? e.message : String(e));
@@ -153,7 +155,7 @@ export function createRunEngine(deps: {
   };
 
   // Only the in-process queue forgets its jobs with the process; an external queue (SQS) is durable, so resuming there would only double its messages.
-  const resumed: Promise<unknown> = deps.resume === false || deps.queue ? Promise.resolve() :resumeRuns(store, queue, deps.cache).then(flushed);
+  const resumed: Promise<unknown> = deps.resume === false || deps.queue ? Promise.resolve() : resumeRuns(store, queue, deps.cache);
   resumed.catch(() => {});
 
   /**
@@ -167,6 +169,7 @@ export function createRunEngine(deps: {
     if (!model) errors.model = fieldError("required", "choose a model");
     const params = input.params ?? {};
     if (!params || typeof params !== "object" || Array.isArray(params)) errors.params = fieldError("invalid_type", "must be a JSON object", { expected: "object" });
+    else if (unknownParams(params).length) errors.params = unknownParamsError(unknownParams(params));
     if (!Number.isInteger(input.samplesPerScenario) || input.samplesPerScenario < 1 || input.samplesPerScenario > 100) {
       errors.samplesPerScenario = fieldError("invalid_value", "must be a whole number from 1 to 100", { min: 1, max: 100 });
     }
@@ -209,6 +212,11 @@ export function createRunEngine(deps: {
     }
     if (Object.keys(errors).length) throw new RunInputError(errors);
     const selected = usingPrompt(inCategory, prompt?.family);
+    const count = selected.length * input.samplesPerScenario * (input.compareVersion ? 2 : 1);
+    if (count > MAX_CONVERSATIONS) {
+      const message = `this would play ${count} conversations; a run can have at most ${MAX_CONVERSATIONS}`;
+      throw new RunInputError({ samplesPerScenario: fieldError("too_many_conversations", message, { count, max: MAX_CONVERSATIONS }) });
+    }
 
     const snapshots = await Promise.all(
       selected.map(async (scenario) => {
@@ -264,8 +272,7 @@ export function createRunEngine(deps: {
     if (input.compareVersion === undefined || input.compareVersion === null) {
       const plan = await planRun(input);
       const run = await insertRun(plan, plan.baselineRunId, userId);
-      enqueueRun(run);
-      await delivered(() => cancelUnqueued(userId, run.id));
+      await deliver(jobsOf(run), () => cancelUnqueued(userId, run.id));
       return { id: run.id, baselineId: null };
     }
     const errors: FieldErrors = {};
@@ -306,9 +313,7 @@ export function createRunEngine(deps: {
       await store.delete(keys.run(comparison.id)).catch(() => {});
       throw e;
     }
-    enqueueRun(comparison);
-    enqueueRun(testedRun);
-    await delivered(() => cancelUnqueued(userId, comparison.id, testedRun.id));
+    await deliver([...jobsOf(comparison), ...jobsOf(testedRun)], () => cancelUnqueued(userId, comparison.id, testedRun.id));
     return { id: testedRun.id, baselineId: comparison.id };
   }
 
@@ -342,9 +347,8 @@ export function createRunEngine(deps: {
       // Marked in the store first: whoever loses the overwrite-if-unchanged race leaves that conversation to the winner.
       const marked: ConversationRef[] = [];
       for (const { ref, etag, doc } of errored) if (await markRetrying(store, ref, etag, doc)) marked.push(ref);
-      for (const ref of marked) queue.enqueue(ref);
       // A failed send leaves no `retrying` marker without a job: the errored files are put back (a job that did get sent still wins).
-      await delivered(async () => {
+      await deliver(marked, async () => {
         for (const { ref, doc } of errored) if (marked.includes(ref)) await unmarkRetrying(store, ref, doc);
       });
       return { ok: true, count: marked.length };

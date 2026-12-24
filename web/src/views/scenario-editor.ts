@@ -1,3 +1,4 @@
+import { MAX_TURNS } from "../../../src/core/limits.ts";
 import type { Scenario } from "../../../src/core/schema.ts";
 import { scenarioFieldName } from "../field-names.ts";
 import { api, ValidationError, type FieldErrors } from "../api.ts";
@@ -249,7 +250,7 @@ export async function scenarioEditorView(root: HTMLElement, id?: string, tryVers
     renderRubric();
   });
 
-  const maxTurns = h("input", { type: "number", min: "1", name: "user.maxTurns" });
+  const maxTurns = h("input", { type: "number", min: "1", max: String(MAX_TURNS), name: "user.maxTurns" });
   maxTurns.value = form.maxTurns;
   maxTurns.addEventListener("input", () => (form.maxTurns = maxTurns.value));
 

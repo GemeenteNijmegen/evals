@@ -52,13 +52,15 @@ export const FIELD_ERROR_CODES = [
   "check_text_or_pattern", // a text check needs exactly one of text / pattern
   "invalid_pattern", // the pattern is not a valid regular expression
   "pattern_matches_empty", // the pattern matches the empty string (with the check's flags)
-  "pattern_too_complex", // the pattern is over 200 characters or has a nested quantifier
+  "pattern_too_complex", // the pattern is over 200 characters, has a nested quantifier or takes too long to match
   "stop_on_fail_needs_per_reply_check", // stopOnFail without a notContains / maxWords check
   "id_immutable",
   "unknown_prompt_family", // params: family
   "unknown_version", // params: version, family?
   "unknown_run",
   "unknown_criterion",
+  "unknown_params", // params: names, allowed (comma-separated model parameters)
+  "too_many_conversations", // params: count, max
   "current_version", // params: version; the version under test must not be the current one
   "no_scenarios", // params: category?, family?
   "role_model_missing", // params: role ("simulator" | "judge"), envVar

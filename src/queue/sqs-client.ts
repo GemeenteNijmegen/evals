@@ -24,7 +24,7 @@ export function regionOfQueueUrl(queueUrl: string): string | undefined {
 }
 
 /**
- * The few SQS calls the app makes (SendMessage, ReceiveMessage, DeleteMessage, ChangeMessageVisibility,
+ * The few SQS calls the app makes (SendMessageBatch, ReceiveMessage, DeleteMessage, ChangeMessageVisibility,
  * GetQueueAttributes) over the AWS JSON protocol, signed with the same small SigV4 wrapper as the S3 store. No AWS SDK.
  */
 export class SqsClient {
@@ -53,8 +53,13 @@ export class SqsClient {
     return (text ? JSON.parse(text) : {}) as T;
   }
 
-  async send(body: string): Promise<void> {
-    await this.call("SendMessage", { MessageBody: body });
+  /** Sends at most 10 messages, the SQS maximum. Throws when any of them was not accepted. */
+  async sendBatch(bodies: string[]): Promise<void> {
+    const out = await this.call<{ Failed?: { Code: string; Message?: string }[] }>("SendMessageBatch", {
+      Entries: bodies.map((MessageBody, i) => ({ Id: String(i), MessageBody })),
+    });
+    const failed = out.Failed ?? [];
+    if (failed.length) throw new Error(`SQS SendMessageBatch failed for ${failed.length} of ${bodies.length} messages: ${failed[0]!.Code} ${failed[0]!.Message ?? ""}`.trim());
   }
 
   async receive(opts: { max: number; waitSeconds: number; visibilityTimeoutSeconds?: number; signal?: AbortSignal }): Promise<SqsMessage[]> {
